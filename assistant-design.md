@@ -1,0 +1,510 @@
+# Personal Assistant - Claude Code Project Design
+
+## Overview
+
+A Claude Code project for daily and long-term task/work tracking with Obsidian-compatible markdown storage.
+
+---
+
+## Requirements
+
+1. All data stored in markdown files compatible with Obsidian.
+2. Each day starts with a new daily file containing a structured task list. User marks tasks done, adds tasks, and adds free-form notes (meeting notes, things to remember, etc.) throughout the day.
+3. At end of day (command), the assistant reads the daily file and moves information into categorized memory and task lists.
+4. All directories use progressive disclosure to minimize token use: frontmatter, tags, and summaries on every file.
+5. Store and retrieve: tasks, meetings, teams and team members, research, notes.
+6. Tasks have priority (P1–P3) and due dates (relative or absolute).
+7. Projects have priorities; tasks belong to projects.
+8. When starting a day, all undone tasks are considered by priority, due date, and project relationship.
+9. Recall a meeting by date and/or topic.
+10. Recall notes by tag or topic.
+11. Report completed tasks by time period (relative or absolute date range).
+12. Maintain a list of yearly goals (position, personal, project-related). The assistant must consider goal alignment at all times — when reviewing tasks, planning the day, and setting weekly focus — to ensure work stays aligned with what matters most.
+
+---
+
+## Directory Structure
+
+```
+~/assistant/
+├── CLAUDE.md               # Project context, conventions, session-start instructions
+├── .claude/
+│   └── commands/           # Skill files — one per slash command
+│       ├── day-start.md
+│       ├── day-end.md
+│       ├── week-start.md
+│       ├── task-add.md
+│       ├── recall-meeting.md
+│       ├── recall-notes.md
+│       ├── report-done.md
+│       └── project-status.md
+├── goals/                  # One file per year: 2026.md
+├── daily/                  # One file per day: 2026-03-24.md
+├── weekly/                 # One file per week: 2026-W13.md
+├── tasks/                  # Active tasks, one file per project or context
+│   └── recurring.md        # Recurring tasks (weekly standups, etc.)
+├── projects/               # One file per project
+├── meetings/               # One file per meeting
+├── people/                 # One file per person or team
+├── notes/                  # Notes organized by category subdirectory
+│   ├── research/
+│   ├── decisions/
+│   └── reference/
+├── archive/                # Completed tasks, old dailies (mirrored structure)
+│   ├── daily/
+│   ├── tasks/
+│   └── meetings/
+└── .assistant/             # Indexes and session context (not user-edited)
+    ├── session-context.md  # Always-loaded summary: active projects, pending tasks
+    ├── task-index.md       # Flat index of all active tasks
+    ├── project-index.md    # All projects with priority and status
+    └── meeting-index.md    # Date, tags, file path for each meeting
+```
+
+---
+
+## CLAUDE.md
+
+The `CLAUDE.md` file is the entry point for this Claude Code project. Claude reads it at session start. It contains:
+
+- Instruction to always read `.assistant/session-context.md` at session start
+- File format conventions (date format, tag style, wikilink patterns)
+- Directory structure overview
+- Rules for file naming and tag conventions
+
+**CLAUDE.md does not define slash commands.** Commands are implemented as skill files (see below).
+
+---
+
+## Session Context
+
+`.assistant/session-context.md` is rebuilt by `/day-end` and `/week-start`. It is loaded at the top of every session to give Claude immediate working context without reading all files.
+
+```markdown
+---
+updated: 2026-03-24
+---
+
+## Goals 2026 (summary)
+- [G1] Grow team 4→6 engineers
+- [G1] k8s upgrade + workload migration by Q3
+- [G1] Complete perf reviews by Q2
+- [G2] SLO dashboards, architecture review process, observability
+- [G2/G3] Public speaking, cloud cert
+
+## Active Projects (by priority)
+- [[platform-infra]] P1 — 3 open tasks, next due 2026-03-25 → goals: k8s upgrade, observability
+- [[k8s-upgrade]] P2 — 5 open tasks → goals: k8s upgrade by Q3
+
+## Overdue Tasks
+- [P1] Fix ingress rate limiting (platform-infra, due 2026-03-23) → tasks/platform-infra.md
+
+## This Week's Focus
+(set manually or by /week-start)
+
+## Recent Decisions
+- 2026-03-22: Chose cilium over calico → notes/decisions/egress-network-choice.md
+```
+
+---
+
+## File Formats
+
+### Goals File (`goals/2026.md`)
+
+One file per year, edited by the user. Goals are categorized (position, projects, personal growth) and have an optional priority weight. Claude reads this file whenever planning or reviewing — never modifies it unless explicitly asked.
+
+```markdown
+---
+year: 2026
+type: goals
+---
+
+## Position & Leadership
+
+- [ ] [G1] Grow the platform team from 4 to 6 engineers
+- [ ] [G1] Complete performance reviews for all direct reports by Q2
+- [ ] [G2] Establish a quarterly architecture review process
+
+## Projects
+
+- [ ] [G1] Complete k8s upgrade and migrate all workloads by Q3
+- [ ] [G2] Deliver platform-infra observability improvements (SLO dashboards)
+
+## Personal Growth
+
+- [ ] [G2] Improve public speaking — present at one external event
+- [ ] [G3] Complete cloud architecture certification
+```
+
+Goals use `G1`/`G2`/`G3` labels (distinct from task priority) to avoid conflation. Claude maps projects and tasks to goals using the `goals:` frontmatter field on project files and the goal text when reasoning about alignment.
+
+---
+
+### Daily File (`daily/2026-03-24.md`)
+
+Created by `/day-start`. User edits freely during the day. **Section headers are fixed** so `/day-end` can parse reliably.
+
+```markdown
+---
+date: 2026-03-24
+type: daily
+tags: [daily]
+---
+
+## Focus
+
+Top intention for the day (one line — set by /day-start or user).
+
+## Tasks
+
+- [ ] [P1] Fix ingress rate limiting config ([[platform-infra]], due: 2026-03-25)
+- [ ] [P2] Review PR for cilium egress changes ([[platform-infra]])
+- [ ] [P3] Research node pool autoscaling options ([[k8s-upgrade]])
+
+## Meetings
+
+<!-- Each meeting block: heading + attendees line + free notes -->
+
+### Infra Sync
+attendees: [[alice]], [[bob]]
+
+- Agreed on Q2 timeline for node pool migration
+- Action: Bob to write RFC by Friday
+
+### 1:1 with Alice
+attendees: [[alice]]
+
+- Discussed cilium upgrade blockers
+
+## Notes
+
+<!-- Free-form: research snippets, things to remember, references -->
+
+## End of Day
+
+<!-- Filled in by /day-end: summary, what moved where -->
+```
+
+**Parsing contract for `/day-end`:**
+- `## Tasks` → task items processed back to `tasks/`
+- `## Meetings` → each `###` sub-heading becomes a meeting file
+- `## Notes` → extracted to `notes/` with tags inferred by Claude
+- `## End of Day` → written by Claude as a summary
+
+---
+
+### Task File (`tasks/platform-infra.md`)
+
+One file per project or context. Frontmatter for quick scanning without reading body.
+
+```markdown
+---
+project: platform-infra
+priority: P1
+active_count: 3
+tags: [k8s, networking, ingress]
+updated: 2026-03-24
+---
+
+## Active
+
+- [ ] [P1] Fix ingress rate limiting (due: 2026-03-25)
+  - context: nginx annotation approach not working, try limit-req-zone
+- [ ] [P2] Review cilium egress PR (due: next friday)
+- [ ] [P3] Research node pool autoscaling
+
+## Recurring
+
+(pulled from tasks/recurring.md at /day-start)
+
+## Done
+
+- [x] [P2] Cilium egress HA doc (done: 2026-03-22)
+- [x] [P1] Set up cluster monitoring (done: 2026-03-10)
+```
+
+Due dates accept absolute (`2026-03-25`) or relative (`next friday`, `in 2 weeks`, `end of month`) formats. `/day-end` normalizes relative dates to absolute when writing back to task files.
+
+Done tasks stay in the task file for 30 days, then move to `archive/tasks/platform-infra.md`.
+
+### Recurring Tasks File (`tasks/recurring.md`)
+
+```markdown
+---
+type: recurring
+---
+
+- [ ] Weekly: Prepare standup notes (every: monday, project: general)
+- [ ] Weekly: Review open PRs (every: friday, project: platform-infra)
+- [ ] Monthly: Update project status docs (every: 1st, project: all)
+```
+
+---
+
+### Meeting File (`meetings/2026-03-24-infra-sync.md`)
+
+Created by `/day-end` from `## Meetings` section of daily file. Frontmatter enables recall by date, tag, or attendee.
+
+```markdown
+---
+date: 2026-03-24
+type: meeting
+tags: [platform, infra, weekly]
+attendees: [[[alice]], [[bob]]]
+project: [[platform-infra]]
+summary: Agreed on Q2 node pool migration timeline; Bob to write RFC by Friday
+---
+
+## Notes
+
+- Agreed on Q2 timeline for node pool migration
+- Action: [[bob]] to write RFC by Friday
+
+## Actions
+
+- [ ] [bob] Write node pool RFC (due: 2026-03-28)
+```
+
+---
+
+### Project File (`projects/platform-infra.md`)
+
+```markdown
+---
+name: Platform Infrastructure
+priority: P1
+status: active
+tags: [k8s, networking]
+goals: [k8s upgrade by Q3, observability improvements]
+updated: 2026-03-24
+task_count: 3
+---
+
+## Objective
+
+Brief description of what this project is trying to achieve.
+
+## Key Decisions
+
+- 2026-03-20: Chose cilium over calico for egress → [[notes/decisions/egress-network-choice]]
+
+## Milestones
+
+- [ ] Q2 2026: Node pool migration complete
+- [x] Q1 2026: Monitoring setup
+
+## People
+
+- Lead: [[alice]]
+- Stakeholder: [[bob]]
+```
+
+---
+
+### People File (`people/alice.md`)
+
+```markdown
+---
+name: Alice
+team: platform
+role: Senior Engineer
+tags: [platform, networking]
+---
+
+## Context
+
+- Owns cilium migration
+- Prefers async communication; slow to respond in meetings
+
+## Projects
+
+- [[platform-infra]]
+
+## Meeting History
+
+(populated by /day-end when she appears as attendee)
+- [[meetings/2026-03-24-infra-sync]]
+- [[meetings/2026-03-20-cilium-review]]
+```
+
+---
+
+### Notes Files
+
+Notes live in `notes/<category>/` subdirectories. Categories: `research/`, `decisions/`, `reference/`, or user-defined. File name is a slug of the topic.
+
+```markdown
+---
+type: note
+category: decision
+tags: [networking, k8s, cilium]
+project: [[platform-infra]]
+date: 2026-03-20
+summary: Why we chose cilium over calico for egress networking
+---
+
+## Decision: Cilium over Calico
+
+Full notes here...
+```
+
+---
+
+## Index Files (`.assistant/`)
+
+Rebuilt by `/day-end`. Claude reads these before drilling into specific files.
+
+**`task-index.md`** — flat list of all active tasks sorted by priority + due date:
+```
+| priority | due        | task                              | project         | file                       |
+|----------|------------|-----------------------------------|-----------------|----------------------------|
+| P1       | 2026-03-25 | Fix ingress rate limiting         | platform-infra  | tasks/platform-infra.md    |
+| P2       | —          | Review cilium egress PR           | platform-infra  | tasks/platform-infra.md    |
+```
+
+**`project-index.md`** — all projects with priority, status, open task count:
+```
+| priority | project        | status | open_tasks | file                        |
+|----------|----------------|--------|------------|-----------------------------|
+| P1       | platform-infra | active | 3          | projects/platform-infra.md  |
+```
+
+**`meeting-index.md`** — date, summary, tags, file path:
+```
+| date       | summary                              | tags              | file                                   |
+|------------|--------------------------------------|-------------------|----------------------------------------|
+| 2026-03-24 | Q2 node pool migration timeline      | platform, weekly  | meetings/2026-03-24-infra-sync.md      |
+```
+
+---
+
+## Slash Commands (Skills)
+
+Each command is a self-contained markdown file in `.claude/commands/`. Commands appear in the slash command palette and are loaded on demand — not from session memory. All commands begin by reading `.assistant/session-context.md`.
+
+Arguments are passed via `$ARGUMENTS` (e.g. `/recall-meeting cilium` → `$ARGUMENTS = "cilium"`).
+
+### `.claude/commands/day-start.md`
+
+```markdown
+Read `.assistant/session-context.md` and `.assistant/task-index.md`.
+Check `tasks/recurring.md` for tasks due today (day of week / date).
+Score and rank all open tasks:
+  1. Overdue (past due date)
+  2. Due today
+  3. Goal alignment (tasks tied to G1 goals rank higher than unaligned tasks)
+  4. Project priority (P1 project tasks rank higher than P3)
+  5. Task priority within project
+  6. Age (older unfinished tasks bubble up)
+Create `daily/YYYY-MM-DD.md` using the daily file template with the top ~10 tasks.
+Print a brief briefing: overdue items, today's priorities, and a one-line note on which goals today's work serves.
+```
+
+### `.claude/commands/day-end.md`
+
+```markdown
+Read today's `daily/YYYY-MM-DD.md`.
+Process each section:
+- ## Tasks: update task status in `tasks/` files (done: date, or carry forward incomplete)
+- ## Meetings: extract each ### block into `meetings/YYYY-MM-DD-slug.md` with inferred frontmatter
+- ## Notes: extract to `notes/<inferred-category>/slug.md` with inferred tags
+- ## People: update `people/` files for any attendees or new context mentioned
+Update `updated` and `task_count` in affected project files.
+Rebuild `.assistant/task-index.md`, `meeting-index.md`, `project-index.md`.
+Rebuild `.assistant/session-context.md`.
+Write a brief ## End of Day summary into today's daily file.
+Daily file stays in `daily/` for 90 days, then moves to `archive/daily/`.
+```
+
+### `.claude/commands/week-start.md`
+
+```markdown
+Read `.assistant/session-context.md`, `task-index.md`, `project-index.md`, and `goals/YYYY.md`.
+Review which G1/G2 goals have no active tasks or projects this week — flag gaps.
+Create `weekly/YYYY-WNN.md` with: weekly goal (ask user), key tasks by project, milestones due this week, and a goal alignment summary (which goals the week's work serves, which are neglected).
+Update the "This Week's Focus" field in `.assistant/session-context.md`.
+```
+
+### `.claude/commands/task-add.md`
+
+```markdown
+Arguments: $ARGUMENTS (optional task description)
+Ask for any missing: description, priority (P1–P3), project, due date (optional).
+Append task to the appropriate `tasks/<project>.md` file.
+Update `.assistant/task-index.md`.
+```
+
+### `.claude/commands/recall-meeting.md`
+
+```markdown
+Arguments: $ARGUMENTS (date, date range, topic, person, or tag)
+Read `.assistant/meeting-index.md`.
+Match rows against $ARGUMENTS (date parse, tag match, summary keyword, attendee name).
+Open and display matched meeting files. If multiple matches, list summaries first and ask which to open.
+```
+
+### `.claude/commands/recall-notes.md`
+
+```markdown
+Arguments: $ARGUMENTS (tag, category, or topic keyword)
+Scan frontmatter of files in `notes/` subdirectories for tag or keyword match.
+Display matched note summaries. Open full file on request.
+```
+
+### `.claude/commands/report-done.md`
+
+```markdown
+Arguments: $ARGUMENTS (e.g. "last week", "this month", "2026-03-01 to 2026-03-24")
+Parse $ARGUMENTS into a date range.
+Scan `tasks/` and `archive/tasks/` for tasks with `done:` dates within the range.
+Group by project. Report count and list per project. Include total.
+```
+
+### `.claude/commands/project-status.md`
+
+```markdown
+Arguments: $ARGUMENTS (project name or partial match)
+Read `.assistant/project-index.md` to find the project file.
+Read `projects/<name>.md` and the corresponding `tasks/<name>.md`.
+Display: objective, priority, open tasks by priority, milestones, recent decisions, last meeting.
+```
+
+---
+
+## Progressive Disclosure Strategy
+
+Token efficiency is achieved in layers:
+
+1. **Session context first**: `.assistant/session-context.md` gives Claude working state in ~50 lines
+2. **Indexes second**: `task-index.md`, `meeting-index.md` for filtered lookup before file reads
+3. **Frontmatter before body**: Parse YAML frontmatter to confirm relevance before loading body
+4. **Wikilinks for navigation**: `[[file]]` links allow targeted file reads instead of directory scans
+5. **Summaries in frontmatter**: Each file's `summary:` field surfaces key info without reading body
+6. **Archive old data**: Completed tasks move after 30 days; daily files move after 90 days
+
+---
+
+## Obsidian Compatibility
+
+- All files are standard markdown with YAML frontmatter (Obsidian native)
+- `tags:` frontmatter field maps directly to Obsidian tags (not `labels:`)
+- `[[wikilinks]]` throughout for Obsidian graph view and cross-navigation
+- Task format uses standard checkboxes (`- [ ]` / `- [x]`) — compatible with Obsidian Tasks plugin
+- Date format: ISO 8601 (`YYYY-MM-DD`) and week format (`YYYY-WNN`) throughout
+- The `.assistant/` directory can be excluded from Obsidian's graph view via `.obsidianignore`
+
+---
+
+## Implementation Order
+
+1. Create `CLAUDE.md` — project conventions, session-start instructions, directory overview
+2. Create `goals/2026.md` — seed with annual goals before first use
+3. Create `.assistant/session-context.md` — empty template to start
+4. Create `.claude/commands/day-start.md` — daily file creation
+5. Create `.claude/commands/day-end.md` — the core parsing and distribution command
+6. Create `.claude/commands/task-add.md` — task entry
+7. Create `.claude/commands/recall-meeting.md` and `recall-notes.md` — recall commands
+8. Create `.claude/commands/report-done.md` — done task report
+9. Create `.claude/commands/week-start.md` and `project-status.md`
+10. Seed initial data: create first project files (with `goals:` links), people files, and run `/day-start`
