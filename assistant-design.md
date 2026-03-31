@@ -58,7 +58,8 @@ A Claude Code project for daily and long-term task/work tracking with Obsidian-c
     ├── session-context.md  # Always-loaded summary: active projects, pending tasks
     ├── task-index.md       # Flat index of all active tasks
     ├── project-index.md    # All projects with priority and status
-    └── meeting-index.md    # Date, tags, file path for each meeting
+    ├── meeting-index.md    # Date, tags, file path for each meeting
+    └── notes-index.md      # Date, category, tags, summary, file path for each note
 ```
 
 ---
@@ -211,12 +212,8 @@ updated: 2026-03-24
 
 - [ ] [P1] Fix ingress rate limiting (due: 2026-03-25)
   - context: nginx annotation approach not working, try limit-req-zone
-- [ ] [P2] Review cilium egress PR (due: next friday)
+- [ ] [P2] Review cilium egress PR (due: 2026-03-28)
 - [ ] [P3] Research node pool autoscaling
-
-## Recurring
-
-(pulled from tasks/recurring.md at /day-start)
 
 ## Done
 
@@ -224,9 +221,11 @@ updated: 2026-03-24
 - [x] [P1] Set up cluster monitoring (done: 2026-03-10)
 ```
 
-Due dates accept absolute (`2026-03-25`) or relative (`next friday`, `in 2 weeks`, `end of month`) formats. `/day-end` normalizes relative dates to absolute when writing back to task files.
+Due dates accept absolute (`2026-03-25`) or relative (`next friday`, `in 2 weeks`, `end of month`) formats. `/task-add` and `/day-end` normalize relative dates to absolute (`YYYY-MM-DD`) before writing to task files. The daily file may retain the user's original wording during the day; normalization happens at write-back.
 
-Done tasks stay in the task file for 30 days, then move to `archive/tasks/platform-infra.md`.
+Done tasks stay in the task file for 30 days, then move to `archive/tasks/platform-infra.md`. Archiving is triggered automatically by `/day-end`.
+
+**Note on recurring tasks:** Recurring tasks live only in `tasks/recurring.md`. `/day-start` pulls relevant recurring tasks directly into the daily file. Task files do not have a `## Recurring` section — this avoids duplication.
 
 ### Recurring Tasks File (`tasks/recurring.md`)
 
@@ -353,7 +352,7 @@ Full notes here...
 
 ## Index Files (`.assistant/`)
 
-Rebuilt by `/day-end`. Claude reads these before drilling into specific files.
+Rebuilt by `/day-end`. Claude reads these before drilling into specific files. All four indexes must be kept in sync.
 
 **`task-index.md`** — flat list of all active tasks sorted by priority + due date:
 ```
@@ -375,6 +374,13 @@ Rebuilt by `/day-end`. Claude reads these before drilling into specific files.
 | date       | summary                              | tags              | file                                   |
 |------------|--------------------------------------|-------------------|----------------------------------------|
 | 2026-03-24 | Q2 node pool migration timeline      | platform, weekly  | meetings/2026-03-24-infra-sync.md      |
+```
+
+**`notes-index.md`** — date, category, tags, summary, file path:
+```
+| date       | category  | tags              | summary                               | file                                          |
+|------------|-----------|-------------------|---------------------------------------|-----------------------------------------------|
+| 2026-03-20 | decision  | networking, k8s   | Why we chose cilium over calico       | notes/decisions/egress-network-choice.md      |
 ```
 
 ---
@@ -404,17 +410,39 @@ Print a brief briefing: overdue items, today's priorities, and a one-line note o
 ### `.claude/commands/day-end.md`
 
 ```markdown
-Read today's `daily/YYYY-MM-DD.md`.
-Process each section:
-- ## Tasks: update task status in `tasks/` files (done: date, or carry forward incomplete)
-- ## Meetings: extract each ### block into `meetings/YYYY-MM-DD-slug.md` with inferred frontmatter
-- ## Notes: extract to `notes/<inferred-category>/slug.md` with inferred tags
-- ## People: update `people/` files for any attendees or new context mentioned
-Update `updated` and `task_count` in affected project files.
-Rebuild `.assistant/task-index.md`, `meeting-index.md`, `project-index.md`.
-Rebuild `.assistant/session-context.md`.
-Write a brief ## End of Day summary into today's daily file.
-Daily file stays in `daily/` for 90 days, then moves to `archive/daily/`.
+Read today's `daily/YYYY-MM-DD.md`. If the file does not exist, stop and report an error.
+This command is idempotent — safe to re-run if interrupted.
+
+Process each section in order:
+
+1. ## Tasks: For each task, find its entry in the appropriate `tasks/<project>.md` file and
+   update it in place (find-and-replace by task text — do not append). Mark done tasks with
+   `done: YYYY-MM-DD`. Normalize any relative due dates to absolute dates before writing.
+   Carry forward incomplete tasks unchanged.
+
+2. ## Meetings: Extract each ### sub-heading block into `meetings/YYYY-MM-DD-<slug>.md` with
+   inferred frontmatter (tags, attendees, project, summary). Update `people/<name>.md` meeting
+   history for each attendee listed — this is inferred from meeting attendees, not a separate
+   section.
+
+3. ## Notes: Extract each note to `notes/<inferred-category>/<slug>.md` with inferred tags
+   and frontmatter.
+
+4. Update `updated` and `task_count` in affected project files.
+
+5. Rebuild all indexes:
+   - `.assistant/task-index.md`
+   - `.assistant/meeting-index.md`
+   - `.assistant/project-index.md`
+   - `.assistant/notes-index.md`
+
+6. Archive old data:
+   - Tasks with `done:` dates older than 30 days → move done entry to `archive/tasks/<project>.md`
+   - Daily files older than 90 days → move to `archive/daily/`
+
+7. Rebuild `.assistant/session-context.md`.
+
+8. Write a brief `## End of Day` summary into today's daily file.
 ```
 
 ### `.claude/commands/week-start.md`
@@ -431,8 +459,21 @@ Update the "This Week's Focus" field in `.assistant/session-context.md`.
 ```markdown
 Arguments: $ARGUMENTS (optional task description)
 Ask for any missing: description, priority (P1–P3), project, due date (optional).
+Normalize any relative due date to absolute (YYYY-MM-DD) before writing.
 Append task to the appropriate `tasks/<project>.md` file.
 Update `.assistant/task-index.md`.
+```
+
+### `.claude/commands/task-done.md`
+
+```markdown
+Arguments: $ARGUMENTS (task description or partial match)
+Read `.assistant/task-index.md` to find the matching task.
+If multiple tasks match, list them and ask which to mark done.
+Mark the task done (with today's date) in the appropriate `tasks/<project>.md` file
+by finding and updating the exact task entry in place.
+Update `.assistant/task-index.md`.
+If there is an open daily file for today, mark the task done there too.
 ```
 
 ### `.claude/commands/recall-meeting.md`
@@ -448,7 +489,8 @@ Open and display matched meeting files. If multiple matches, list summaries firs
 
 ```markdown
 Arguments: $ARGUMENTS (tag, category, or topic keyword)
-Scan frontmatter of files in `notes/` subdirectories for tag or keyword match.
+Read `.assistant/notes-index.md`.
+Match rows against $ARGUMENTS (tag match, category match, summary keyword).
 Display matched note summaries. Open full file on request.
 ```
 
@@ -500,11 +542,13 @@ Token efficiency is achieved in layers:
 
 1. Create `CLAUDE.md` — project conventions, session-start instructions, directory overview
 2. Create `goals/2026.md` — seed with annual goals before first use
-3. Create `.assistant/session-context.md` — empty template to start
+3. Create `.assistant/` index templates — `session-context.md`, `task-index.md`, `project-index.md`, `meeting-index.md`, `notes-index.md`
 4. Create `.claude/commands/day-start.md` — daily file creation
-5. Create `.claude/commands/day-end.md` — the core parsing and distribution command
+5. Create `.claude/commands/day-end.md` — core parsing, distribution, archiving, and index rebuild
 6. Create `.claude/commands/task-add.md` — task entry
-7. Create `.claude/commands/recall-meeting.md` and `recall-notes.md` — recall commands
-8. Create `.claude/commands/report-done.md` — done task report
-9. Create `.claude/commands/week-start.md` and `project-status.md`
-10. Seed initial data: create first project files (with `goals:` links), people files, and run `/day-start`
+7. Create `.claude/commands/task-done.md` — mark a task complete outside of day-end
+8. Create `.claude/commands/recall-meeting.md` — meeting recall via index
+9. Create `.claude/commands/recall-notes.md` — note recall via notes-index
+10. Create `.claude/commands/report-done.md` — done task report
+11. Create `.claude/commands/week-start.md` and `.claude/commands/project-status.md`
+12. Seed initial data: create first project files (with `goals:` links), people files, and run `/day-start`
