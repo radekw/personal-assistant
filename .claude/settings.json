@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Write",
+      "Edit",
+      "Bash(rm ingest/*)",
+      "Bash(mv daily/* archive/daily/)",
+      "WebFetch"
+    ]
+  }
+}
