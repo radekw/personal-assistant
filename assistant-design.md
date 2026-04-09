@@ -20,6 +20,9 @@ A Claude Code project for daily and long-term task/work tracking with Obsidian-c
 10. Recall notes by tag or topic.
 11. Report completed tasks by time period (relative or absolute date range).
 12. Maintain a list of yearly goals (position, personal, project-related). The assistant must consider goal alignment at all times — when reviewing tasks, planning the day, and setting weekly focus — to ensure work stays aligned with what matters most.
+13. Build a compounding knowledge base: ingest external sources (articles, papers, URLs) into structured notes, automatically creating and updating synthesis pages that accumulate cross-cutting knowledge over time.
+14. Maintain an append-only activity log so the history of sessions, ingests, and operations is queryable.
+15. Provide a periodic health check (lint) to catch orphaned links, index drift, stale data, and topics that warrant synthesis pages.
 
 ---
 
@@ -46,10 +49,12 @@ A Claude Code project for daily and long-term task/work tracking with Obsidian-c
 ├── projects/               # One file per project
 ├── meetings/               # One file per meeting
 ├── people/                 # One file per person or team
+├── ingest/                 # Drop folder for local files to ingest (gitignored — never committed)
 ├── notes/                  # Notes organized by category subdirectory
 │   ├── research/
 │   ├── decisions/
-│   └── reference/
+│   ├── reference/
+│   └── synthesis/          # Cross-cutting topic pages (LLM-maintained, grow over time)
 ├── archive/                # Completed tasks, old dailies (mirrored structure)
 │   ├── daily/
 │   ├── tasks/
@@ -59,7 +64,8 @@ A Claude Code project for daily and long-term task/work tracking with Obsidian-c
     ├── task-index.md       # Flat index of all active tasks
     ├── project-index.md    # All projects with priority and status
     ├── meeting-index.md    # Date, tags, file path for each meeting
-    └── notes-index.md      # Date, category, tags, summary, file path for each note
+    ├── notes-index.md      # Date, category, tags, summary, file path for each note
+    └── log.md              # Append-only activity log (day-start/day-end/week-start/ingest)
 ```
 
 ---
@@ -350,6 +356,42 @@ Full notes here...
 
 ---
 
+### Synthesis File (`notes/synthesis/<topic>.md`)
+
+LLM-maintained pages that accumulate knowledge about a topic across multiple sessions. Unlike raw notes (single-session captures), synthesis pages are updated by `/day-end` and `/ingest` whenever new relevant material arrives. Created automatically when a topic appears in 3+ distinct files.
+
+```markdown
+---
+type: synthesis
+topic: cilium
+tags: [networking, k8s]
+updated: 2026-03-28
+sources: [notes/decisions/egress-network-choice, meetings/2026-03-24-infra-sync, meetings/2026-03-28-cilium-review]
+---
+
+## Summary
+
+Accumulated synthesis of everything known about cilium in this context.
+
+## Key Points
+
+- Chosen over calico for egress networking (2026-03-20)
+- HA configuration requires specific node affinity settings
+- Upgrade to v1.15 blocked by kernel version on worker nodes
+
+## Open Questions
+
+- Node kernel upgrade timeline unclear — blocks cilium v1.15
+
+## Sources
+
+- [[notes/decisions/egress-network-choice]] — why we chose cilium over calico
+- [[meetings/2026-03-24-infra-sync]] — Q2 migration timeline set
+- [[meetings/2026-03-28-cilium-review]] — HA config discussion
+```
+
+---
+
 ## Index Files (`.assistant/`)
 
 Rebuilt by `/day-end`. Claude reads these before drilling into specific files. All four indexes must be kept in sync.
@@ -383,6 +425,18 @@ Rebuilt by `/day-end`. Claude reads these before drilling into specific files. A
 | 2026-03-20 | decision  | networking, k8s   | Why we chose cilium over calico       | notes/decisions/egress-network-choice.md      |
 ```
 
+**`log.md`** — append-only chronological activity log:
+```
+| date       | command    | summary                                                              |
+|------------|------------|----------------------------------------------------------------------|
+| 2026-03-24 | day-start  | created daily/2026-03-24.md — 8 tasks ranked, 1 recurring added     |
+| 2026-03-24 | day-end    | 3 tasks synced, 2 meetings extracted, 1 note saved, 1 synthesis upd  |
+| 2026-03-25 | ingest     | research/cilium-ha.md created — 2 related pages updated              |
+| 2026-03-25 | week-start | created weekly/2026-W13.md — 1 goal gap flagged                      |
+```
+
+Never rewritten or truncated — only rows are appended. Provides a queryable audit trail across sessions.
+
 ---
 
 ## Slash Commands (Skills)
@@ -390,6 +444,8 @@ Rebuilt by `/day-end`. Claude reads these before drilling into specific files. A
 Each command is a self-contained markdown file in `.claude/commands/`. Commands appear in the slash command palette and are loaded on demand — not from session memory. All commands begin by reading `.assistant/session-context.md`.
 
 Arguments are passed via `$ARGUMENTS` (e.g. `/recall-meeting cilium` → `$ARGUMENTS = "cilium"`).
+
+Commands added from the LLM Wiki pattern: `/ingest` (compounding knowledge ingestion) and `/lint` (knowledge base health check).
 
 ### `.claude/commands/day-start.md`
 
@@ -428,7 +484,12 @@ Process each section in order:
 3. ## Notes: Extract each note to `notes/<inferred-category>/<slug>.md` with inferred tags
    and frontmatter.
 
-4. Update `updated` and `task_count` in affected project files.
+3b. Synthesis pass: check `notes/synthesis/` for pages whose topic overlaps with today's meetings
+    and notes. Update matching pages (append new source links, update `updated:` date). If a topic
+    now appears in 3+ files with no synthesis page, create one.
+
+4. Update `updated` and `task_count` in affected project files. For each project with meeting
+   decisions today, append those decisions to the `## Key Decisions` section of the project file.
 
 5. Rebuild all indexes:
    - `.assistant/task-index.md`
@@ -443,6 +504,8 @@ Process each section in order:
 7. Rebuild `.assistant/session-context.md`.
 
 8. Write a brief `## End of Day` summary into today's daily file.
+
+9. Append one row to `.assistant/log.md`.
 ```
 
 ### `.claude/commands/week-start.md`
@@ -512,6 +575,39 @@ Read `projects/<name>.md` and the corresponding `tasks/<name>.md`.
 Display: objective, priority, open tasks by priority, milestones, recent decisions, last meeting.
 ```
 
+### `.claude/commands/ingest.md`
+
+```markdown
+Arguments: $ARGUMENTS (URL or file path; optional topic hint after a space)
+
+1. Read/fetch the source. If no argument provided, ask the user.
+2. Summarize key takeaways (3–7 bullets). Confirm with user unless --batch.
+3. Create notes/<category>/<topic-slug>.md with full frontmatter (source URL, tags, summary).
+4. Search notes-index and project-index for related content (up to 5 related files).
+5. Update any matching synthesis pages in notes/synthesis/; create one if topic appears 3+ times.
+6. If source is relevant to a project or person, add a link in their file.
+7. Append to .assistant/notes-index.md.
+8. Append one row to .assistant/log.md.
+```
+
+### `.claude/commands/lint.md`
+
+```markdown
+Run 7 checks and output a prioritized issue list:
+
+High:   1. Orphaned wikilinks (target file missing)
+        2. Index drift (files in meetings/ or notes/ not in their index)
+
+Medium: 3. Missing synthesis pages (topic in 3+ files, no synthesis page exists)
+        4. Tasks without project wikilinks
+        5. Stale session-context.md (updated: older than 3 days)
+
+Low:    6. Stale active projects (no task activity in 30+ days)
+        7. Empty or incomplete project files (missing Objective or Milestones)
+
+For each issue: show specific file(s). Note categories with no issues as clean.
+```
+
 ---
 
 ## Progressive Disclosure Strategy
@@ -523,7 +619,8 @@ Token efficiency is achieved in layers:
 3. **Frontmatter before body**: Parse YAML frontmatter to confirm relevance before loading body
 4. **Wikilinks for navigation**: `[[file]]` links allow targeted file reads instead of directory scans
 5. **Summaries in frontmatter**: Each file's `summary:` field surfaces key info without reading body
-6. **Archive old data**: Completed tasks move after 30 days; daily files move after 90 days
+6. **Synthesis pages**: `notes/synthesis/` provides accumulated, cross-session knowledge on recurring topics — one read instead of many
+7. **Archive old data**: Completed tasks move after 30 days; daily files move after 90 days
 
 ---
 
@@ -551,4 +648,8 @@ Token efficiency is achieved in layers:
 9. Create `.claude/commands/recall-notes.md` — note recall via notes-index
 10. Create `.claude/commands/report-done.md` — done task report
 11. Create `.claude/commands/week-start.md` and `.claude/commands/project-status.md`
-12. Seed initial data: create first project files (with `goals:` links), people files, and run `/day-start`
+12. Create `.claude/commands/ingest.md` — external knowledge ingestion
+13. Create `.claude/commands/lint.md` — knowledge base health check
+14. Create `.assistant/log.md` — append-only activity log
+15. Create `notes/synthesis/` directory
+16. Seed initial data: create first project files (with `goals:` links), people files, and run `/day-start`
